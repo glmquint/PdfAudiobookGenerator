@@ -7,13 +7,27 @@ import json
 import logging
 from typing import List, Dict
 
+import sys
+import argparse as _early_argparse
+
+# If the user only requests help, print it and exit before importing
+# heavy optional libraries so `-h` works even when dependencies are missing.
+if "-h" in sys.argv or "--help" in sys.argv:
+    _p = _early_argparse.ArgumentParser(description="Convert a PDF to an audiobook (MP3).")
+    _p.add_argument("-i", "--input", dest="input_pdf", help="Input PDF file", default="book.pdf")
+    _p.add_argument("-o", "--output", dest="output_audio", help="Output audio file (mp3)", default="audiobook.mp3")
+    _p.print_help()
+    sys.exit(0)
+
 import fitz  # pymupdf
 import pytesseract
 from PIL import Image
 from tqdm import tqdm
 from pydub import AudioSegment
-import google.generativeai as genai
 from dotenv import load_dotenv
+import google.generativeai as genai
+import argparse
+
 
 # --- Configuration ---
 # Load API Key from .env file or set directly
@@ -30,7 +44,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 class PDFToAudiobook:
-    def __init__(self, api_key: str, voice_name: str = "Kore"):
+    def __init__(self, api_key: str, voice_name: str = "Sadaltager"):
         if not api_key:
             raise ValueError("Google API Key is missing. Set GOOGLE_API_KEY env var or pass it explicitly.")
 
@@ -243,29 +257,32 @@ class PDFToAudiobook:
 
         # 3. Merge and Save
         if audio_files:
-            self.merge_audio_files(audio_files, output_path)
-            # Optional: self.cleanup()
+            try:
+                self.merge_audio_files(audio_files, output_path)
+                # Remove temporary chunk files after successful export
+                self.cleanup()
+            except Exception as e:
+                logger.error(f"Failed to merge/export audio: {e}")
         else:
             logger.error("No audio files were generated successfully.")
 
 # --- Execution ---
 if __name__ == "__main__":
-    # Example Usage
+    parser = argparse.ArgumentParser(description="Convert a PDF to an audiobook (MP3).")
+    parser.add_argument("-i", "--input", dest="input_pdf", help="Input PDF file", default="book.pdf")
+    parser.add_argument("-o", "--output", dest="output_audio", help="Output audio file (mp3)", default="audiobook.mp3")
 
-    # 1. Set your API Key
-    # os.environ["GOOGLE_API_KEY"] = "YOUR_KEY_HERE"
+    args = parser.parse_args()
 
-    # 2. Define input and output
-    INPUT_PDF = "book.pdf"
-    OUTPUT_AUDIO = "audiobook.mp3"
+    INPUT_PDF = args.input_pdf
+    OUTPUT_AUDIO = args.output_audio
 
     if not os.path.exists(INPUT_PDF):
-        # Create a dummy PDF for demonstration if file doesn't exist
-        logger.warning(f"{INPUT_PDF} not found. Creating a dummy file for testing...")
-        doc = fitz.open()
-        page = doc.new_page()
-        page.insert_text((50, 50), "This is a test of the PDF to Audio book converter. It uses Google Gemini to read text.")
-        doc.save(INPUT_PDF)
+        # If input is missing, show help and exit instead of creating a dummy file.
+        logger.error(f"Input file '{INPUT_PDF}' not found.")
+        print("")
+        parser.print_help()
+        sys.exit(2)
 
     try:
         converter = PDFToAudiobook(api_key=API_KEY)
