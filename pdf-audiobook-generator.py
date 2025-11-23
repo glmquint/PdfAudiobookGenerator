@@ -126,62 +126,75 @@ class PDFToAudiobook:
     def generate_audio_chunk(self, text: str, index: int) -> str:
         """
         Sends text to Gemini TTS and saves the output to a temporary WAV file.
-        Returns the filename.
+        Includes exponential backoff retry for rate limits.
+        Returns the filename or None on permanent failure.
         """
         output_filename = os.path.join(self.temp_dir, f"chunk_{index:04d}.wav")
-
+        MAX_RETRIES = 3
+        
         # Skip generation if file already exists (resume capability)
         if os.path.exists(output_filename):
             logger.info(f"Chunk {index} already exists, skipping API call.")
             return output_filename
 
-        try:
-            # Note: We use the Flash model which supports TTS
-            model = genai.GenerativeModel("gemini-2.5-flash-preview-tts")
-
-            response = model.generate_content(
-                f"Read the following text clearly and naturally for an audiobook: {text}",
-                generation_config={
-                    "response_modalities": ["AUDIO"],
-                    "speech_config": {
-                        "voice_config": {
-                            "prebuilt_voice_config": {
-                                "voice_name": self.voice_name
+        for attempt in range(MAX_RETRIES):
+            try:
+                # Note: We use the Flash model which supports TTS
+                model = genai.GenerativeModel("gemini-2.5-flash-preview-tts")
+                
+                response = model.generate_content(
+                    f"Read the following text clearly and naturally for an audiobook: {text}",
+                    generation_config={
+                        "response_modalities": ["AUDIO"],
+                        "speech_config": {
+                            "voice_config": {
+                                "prebuilt_voice_config": {
+                                    "voice_name": self.voice_name
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
 
-            # Check for valid audio part
-            if not response.candidates or not response.candidates[0].content.parts:
-                raise ValueError("No content returned from API.")
+                # Check for valid audio part
+                if not response.candidates or not response.candidates[0].content.parts:
+                    raise ValueError("No content returned from API.")
 
-            audio_part = response.candidates[0].content.parts[0]
+                audio_part = response.candidates[0].content.parts[0]
+                
+                if not hasattr(audio_part, 'inline_data'):
+                    raise ValueError("No inline audio data found.")
 
-            if not hasattr(audio_part, 'inline_data'):
-                raise ValueError("No inline audio data found.")
+                # Extract raw PCM data
+                pcm_data = audio_part.inline_data.data
+                
+                # Convert raw PCM to WAV container
+                wav_data = self.pcm_to_wav(pcm_data, sample_rate=24000)
 
-            # Extract raw PCM data
-            pcm_data = audio_part.inline_data.data
+                with open(output_filename, "wb") as f:
+                    f.write(wav_data)
+                
+                logger.info(f"Chunk {index} successfully generated on attempt {attempt + 1}.")
+                return output_filename # Success!
 
-            # Convert raw PCM to WAV container
-            # Gemini Flash TTS typically returns 24000Hz.
-            wav_data = self.pcm_to_wav(pcm_data, sample_rate=24000)
-
-            with open(output_filename, "wb") as f:
-                f.write(wav_data)
-
-            return output_filename
-
-        except Exception as e:
-            logger.error(f"Failed to generate audio for chunk {index}: {e}")
-            # If we hit a rate limit, wait a bit
-            if "429" in str(e):
-                logger.warning("Rate limit hit. Sleeping for 10 seconds...")
-                time.sleep(10)
-                # Simple retry logic could go here
-            return None
+            except Exception as e:
+                # If we are on the last attempt, log the final error and stop
+                if attempt == MAX_RETRIES - 1:
+                    logger.error(f"Failed to generate audio for chunk {index} after {MAX_RETRIES} attempts: {e}")
+                    return None
+                
+                # Check for specific transient error (like 429 Rate Limit or Resource Exhausted)
+                error_str = str(e).upper()
+                if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
+                    # Exponential backoff: 2s, 4s, 8s...
+                    wait_time = 2 ** attempt
+                    logger.warning(f"Rate limit or resource error for chunk {index}. Retrying in {wait_time}s (Attempt {attempt + 1}/{MAX_RETRIES})...")
+                    time.sleep(wait_time)
+                    continue # Start the next iteration/attempt
+                
+                # Handle non-retryable errors immediately
+                logger.error(f"Non-retryable error for chunk {index}: {e}")
+                return None
 
     def merge_audio_files(self, audio_files: List[str], output_path: str):
         """
