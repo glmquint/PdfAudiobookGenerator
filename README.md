@@ -4,6 +4,6 @@
 
 ```bash
 # Install missing libraries
-pip install pymupdf pytesseract pydub Pillow tqdm python-dotenv
+pip install google-generativeai pymupdf pytesseract pydub Pillow tqdm python-dotenv
 apt-get install ffmpeg
 ```
